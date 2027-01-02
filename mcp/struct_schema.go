@@ -188,8 +188,11 @@ func (s *schemaFallbackState) schemaForFieldType(
 	case err == nil:
 		// Native inference leaves out maps without string keys and every type
 		// built from them. The cases below describe those; the rest stay out,
-		// unless they write their own JSON, which can be any value.
+		// unless they write and read their own JSON, which can be any value.
 		if hasCustomJSONEncoding(t, addressable) {
+			if !hasCustomJSONDecoding(t) {
+				return nil, nil
+			}
 			return &jsonschema.Schema{}, nil
 		}
 	case !isJSONSchemaTagOptionError(err) || !supportsSchemaTagFallback(t):
@@ -381,7 +384,9 @@ func nativeInferenceFields(t reflect.Type) []reflect.StructField {
 	})
 }
 
-// isJSONObjectKey reports whether encoding/json can write t as an object key.
+// isJSONObjectKey reports whether encoding/json can both write and read t as an
+// object key whatever its methods are. One schema can serve tool input and
+// output, so maps whose keys depend on their text methods stay out.
 func isJSONObjectKey(t reflect.Type) bool {
 	switch t.Kind() {
 	case reflect.String,
@@ -389,7 +394,7 @@ func isJSONObjectKey(t reflect.Type) bool {
 		reflect.Uint, reflect.Uint8, reflect.Uint16, reflect.Uint32, reflect.Uint64, reflect.Uintptr:
 		return true
 	default:
-		return t.Implements(reflect.TypeFor[encoding.TextMarshaler]())
+		return false
 	}
 }
 
@@ -737,6 +742,15 @@ func hasCustomJSONEncoding(t reflect.Type, addressable bool) bool {
 		}
 	}
 	return false
+}
+
+// hasCustomJSONDecoding checks methods encoding/json can call to decode into t.
+// Decoded values are always addressable.
+func hasCustomJSONDecoding(t reflect.Type) bool {
+	if t.Kind() != reflect.Pointer {
+		t = reflect.PointerTo(t)
+	}
+	return t.Implements(reflect.TypeFor[json.Unmarshaler]()) || t.Implements(reflect.TypeFor[encoding.TextUnmarshaler]())
 }
 
 func quotedFieldSchema(field reflect.StructField, schema *jsonschema.Schema, addressable bool) *jsonschema.Schema {

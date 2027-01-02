@@ -426,6 +426,20 @@ func (k *textKey) UnmarshalText(text []byte) (err error) {
 	return err
 }
 
+type writeOnlyKey struct{ id int }
+
+func (k writeOnlyKey) MarshalText() ([]byte, error) { return []byte(strconv.Itoa(k.id)), nil }
+
+type writeOnlySet map[int]bool
+
+func (s writeOnlySet) MarshalJSON() ([]byte, error) {
+	return json.Marshal(slices.Sorted(maps.Keys(s)))
+}
+
+type writeOnlyFunc func()
+
+func (writeOnlyFunc) MarshalJSON() ([]byte, error) { return []byte(`"func"`), nil }
+
 type floorPlan struct {
 	Name   string             `json:"name"`
 	Floors map[int]*floorPlan `json:"floors"`
@@ -465,7 +479,6 @@ func TestSchemaFor_NonStringMapKeys(t *testing.T) {
 		First    string                    `json:"first"`
 		Seats    map[int]string            `json:"seats" jsonschema:"Guest by seat number"`
 		Unsigned map[uint8]bool            `json:"unsigned,omitempty"`
-		Text     map[textKey]float64       `json:"text"`
 		Pointer  *map[int64]string         `json:"pointer"`
 		Slice    []map[int]string          `json:"slice"`
 		Array    [1]map[int]string         `json:"array"`
@@ -488,7 +501,6 @@ func TestSchemaFor_NonStringMapKeys(t *testing.T) {
 		"filled maps": {
 			Seats:    map[int]string{-1: "a", 12: "b"},
 			Unsigned: map[uint8]bool{255: true},
-			Text:     map[textKey]float64{{id: 7}: 0.5},
 			Pointer:  &map[int64]string{1: "a"},
 			Slice:    []map[int]string{{1: "a"}, nil},
 			Array:    [1]map[int]string{{1: "a"}},
@@ -533,7 +545,7 @@ func TestSchemaFor_NonStringMapKeys(t *testing.T) {
 
 	t.Run("keeps field order and omitempty", func(t *testing.T) {
 		assert.Equal(t, []string{
-			"first", "seats", "text", "pointer", "slice", "array", "nested", "guests", "tree", "plan", "queues", "set", "sets", "last",
+			"first", "seats", "pointer", "slice", "array", "nested", "guests", "tree", "plan", "queues", "set", "sets", "last",
 		}, schema.Required)
 	})
 
@@ -565,6 +577,35 @@ func TestSchemaFor_NonStringMapKeys(t *testing.T) {
 			"required": ["name"],
 			"additionalProperties": false
 		}`, string(raw))
+	})
+
+	t.Run("input the server cannot decode is not advertised", func(t *testing.T) {
+		type input struct {
+			Name  string               `json:"name"`
+			Keys  map[writeOnlyKey]int `json:"keys,omitempty"`
+			Set   writeOnlySet         `json:"set,omitempty"`
+			Func  writeOnlyFunc        `json:"func,omitempty"`
+			Funcs []*writeOnlyFunc     `json:"funcs,omitempty"`
+		}
+		for _, arguments := range []string{
+			`{"keys": {"1": 1}}`, `{"set": [1]}`, `{"func": "func"}`, `{"funcs": ["func"]}`,
+		} {
+			assert.Error(t, json.Unmarshal([]byte(arguments), &input{}), arguments)
+		}
+
+		tool := NewTool("write-only", WithInputSchema[input]())
+		assert.JSONEq(t, `{
+			"type": "object",
+			"properties": {"name": {"type": "string"}},
+			"required": ["name"],
+			"additionalProperties": false
+		}`, string(tool.RawInputSchema))
+	})
+
+	t.Run("text keys stay out", func(t *testing.T) {
+		raw, err := SchemaForRaw[struct{ V map[textKey]int }]()
+		require.NoError(t, err)
+		assert.JSONEq(t, `{"type": "object", "properties": {}, "additionalProperties": false}`, string(raw))
 	})
 }
 
